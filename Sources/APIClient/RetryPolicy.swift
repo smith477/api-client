@@ -14,9 +14,9 @@ public struct RetryPolicy: Sendable {
     }
     
     public init(
-        maxRetries: Int = 3,
+        maxRetries: Int = 1,
         baseDelay: TimeInterval = 1.0,
-        retryableErrors: Set<RetryableError> = [.networkError, .serverError, .timeout]
+        retryableErrors: Set<RetryableError> = [.networkError, .serverError]
     ) {
         self.maxRetries = maxRetries
         self.baseDelay = baseDelay
@@ -32,9 +32,16 @@ public struct RetryPolicy: Sendable {
     
     public func shouldRetry(_ error: APIError) -> Bool {
         switch error {
-        case .networkError:
-            return retryableErrors.contains(.networkError)
-        case .serverError:
+        case let .networkError(error):
+            switch error.code {
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .cancelled:
+                return false
+            case .timedOut:
+                return retryableErrors.contains(.timeout)
+            default:
+                return retryableErrors.contains(.networkError)
+            }
+        case .httpError(statusCode: 500 ..< 600, _):
             return retryableErrors.contains(.serverError)
         default:
             return false

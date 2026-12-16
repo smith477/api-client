@@ -41,7 +41,11 @@ public actor APIClient: APIClientProtocol {
             if attempt > 0 {
                 let delay = retryPolicy.delay(for: attempt)
                 logger.info("Retry attempt \(attempt) after \(delay)s for \(endpoint.path)")
-                try? await Task.sleep(for: .seconds(delay))
+                do {
+                    try await Task.sleep(for: .seconds(delay))
+                } catch {
+                    throw .networkError(URLError(.cancelled))
+                }
             }
 
             do {
@@ -50,7 +54,7 @@ public actor APIClient: APIClientProtocol {
             } catch {
                 lastError = error
 
-                if !retryPolicy.shouldRetry(error) {
+                if endpoint.method != .GET || !retryPolicy.shouldRetry(error) {
                     throw error
                 }
 
@@ -72,7 +76,7 @@ public actor APIClient: APIClientProtocol {
             (data, response) = try await session.data(for: request)
         } catch {
             logger.error("✗ Network error: \(error.localizedDescription)")
-            throw .networkError(error.localizedDescription)
+            throw .networkError(error as? URLError ?? URLError(.unknown, userInfo: [NSUnderlyingErrorKey: error]))
         }
 
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -82,9 +86,9 @@ public actor APIClient: APIClientProtocol {
         let duration = CFAbsoluteTimeGetCurrent() - startTime
         logger.debug("← \(httpResponse.statusCode) \(endpoint.path) (\(String(format: "%.2f", duration))s)")
 
-        if let error = APIError.fromStatusCode(httpResponse.statusCode, data: data) {
+        guard 200 ..< 300 ~= httpResponse.statusCode else {
             logger.error("✗ HTTP \(httpResponse.statusCode) for \(endpoint.path)")
-            throw error
+            throw .httpError(statusCode: httpResponse.statusCode, data: data)
         }
 
         return data

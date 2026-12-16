@@ -20,7 +20,7 @@ public actor MockAPIClient: APIClientProtocol {
         }
 
         guard let response = responses[endpoint.path] as? T else {
-            throw APIError.notFound
+            throw APIError.httpError(statusCode: 404, data: Data())
         }
 
         return response

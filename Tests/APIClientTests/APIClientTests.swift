@@ -39,46 +39,109 @@ struct APIClientTests {
         #expect(result == expected)
     }
 
-    @Test
-    func handlesNotFoundError() async throws {
+    @Test(arguments: [401, 404, 500])
+    func keepsStatusAndBodyOfFailedReply(statusCode: Int) async throws {
         let session = URLSession(configuration: .stubbed)
-        let client = APIClient(baseURL: baseURL, session: session)
+        let client = APIClient(baseURL: baseURL, session: session, retryPolicy: .none)
 
-        URLProtocolStub.stubError(statusCode: 404)
-
-        let endpoint = TestEndpoint(path: "/users/999")
-
-        await #expect(throws: APIError.notFound) {
-            _ = try await client.send(endpoint) as TestResponse
-        }
-    }
-
-    @Test
-    func handlesUnauthorizedError() async throws {
-        let session = URLSession(configuration: .stubbed)
-        let client = APIClient(baseURL: baseURL, session: session)
-
-        URLProtocolStub.stubError(statusCode: 401)
-
-        let endpoint = TestEndpoint(path: "/protected")
-
-        await #expect(throws: APIError.unauthorized) {
-            _ = try await client.send(endpoint) as TestResponse
-        }
-    }
-
-    @Test
-    func handlesServerError() async throws {
-        let session = URLSession(configuration: .stubbed)
-        let client = APIClient(baseURL: baseURL, session: session)
-
-        URLProtocolStub.stubError(statusCode: 500)
+        let body = Data(#"{"error":{"code":"reason"}}"#.utf8)
+        URLProtocolStub.stubError(statusCode: statusCode, data: body)
 
         let endpoint = TestEndpoint(path: "/broken")
 
-        await #expect(throws: APIError.serverError(500)) {
+        await #expect(throws: APIError.httpError(statusCode: statusCode, data: body)) {
             _ = try await client.send(endpoint) as TestResponse
         }
+    }
+
+    @Test(arguments: [URLError.Code.notConnectedToInternet, .timedOut])
+    func reportsLostConnectionAfterOneRequest(code: URLError.Code) async throws {
+        let session = URLSession(configuration: .stubbed)
+        let client = APIClient(baseURL: baseURL, session: session, retryPolicy: RetryPolicy(baseDelay: 0))
+
+        var requestCount = 0
+        URLProtocolStub.requestHandler = { _ in
+            requestCount += 1
+            throw URLError(code)
+        }
+
+        let endpoint = TestEndpoint(path: "/users/1")
+
+        await #expect {
+            _ = try await client.send(endpoint) as TestResponse
+        } throws: { error in
+            guard case let .networkError(urlError) = error as? APIError else {
+                return false
+            }
+            return urlError.code == code
+        }
+        #expect(requestCount == 1)
+    }
+
+    @Test(arguments: [HTTPMethod.POST, .GET], [
+        Result<Int, URLError>.success(503),
+        .failure(URLError(.networkConnectionLost)),
+    ])
+    func repeatsOnlyReads(method: HTTPMethod, reply: Result<Int, URLError>) async throws {
+        let session = URLSession(configuration: .stubbed)
+        let client = APIClient(baseURL: baseURL, session: session, retryPolicy: RetryPolicy(baseDelay: 0))
+
+        var requestCount = 0
+        URLProtocolStub.requestHandler = { request in
+            requestCount += 1
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: try reply.get(),
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (response, Data())
+        }
+
+        let endpoint = TestEndpoint(path: "/orders", method: method)
+
+        await #expect(throws: APIError.self) {
+            _ = try await client.send(endpoint) as TestResponse
+        }
+        #expect(requestCount == (method == .GET ? 2 : 1))
+    }
+
+    @Test
+    func cancelledRequestIsNotSentAgain() async throws {
+        let session = URLSession(configuration: .stubbed)
+        let client = APIClient(baseURL: baseURL, session: session, retryPolicy: RetryPolicy(baseDelay: 10))
+
+        let (requests, continuation) = AsyncStream.makeStream(of: Void.self)
+        var requestCount = 0
+        URLProtocolStub.requestHandler = { request in
+            requestCount += 1
+            continuation.yield()
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 503,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (response, Data())
+        }
+
+        let endpoint = TestEndpoint(path: "/users/1")
+        let sending = Task { try await client.send(endpoint) as TestResponse }
+
+        var sent = requests.makeAsyncIterator()
+        await sent.next()
+        try await Task.sleep(for: .milliseconds(100))
+        sending.cancel()
+
+        await #expect {
+            _ = try await sending.value
+        } throws: { error in
+            guard case let .networkError(urlError) = error as? APIError else {
+                return false
+            }
+            return urlError.code == .cancelled
+        }
+        #expect(requestCount == 1)
     }
 
     @Test
@@ -131,11 +194,11 @@ struct MockAPIClientTests {
     func stubsErrors() async throws {
         let mock = MockAPIClient()
 
-        await mock.stubError("/fail", with: .unauthorized)
+        await mock.stubError("/fail", with: .httpError(statusCode: 401, data: Data()))
 
         let endpoint = TestEndpoint(path: "/fail")
 
-        await #expect(throws: APIError.unauthorized) {
+        await #expect(throws: APIError.httpError(statusCode: 401, data: Data())) {
             _ = try await mock.send(endpoint) as TestResponse
         }
     }
