@@ -12,28 +12,59 @@ public actor APIClient: APIClientProtocol {
     private let session: URLSession
     private let decoder: JSONDecoder
     private let retryPolicy: RetryPolicy
+    private let authenticator: (any Authenticator)?
     private let logger: Logger
 
     public init(
         baseURL: URL,
         session: URLSession = .shared,
         decoder: JSONDecoder = .init(),
-        retryPolicy: RetryPolicy = .default
+        retryPolicy: RetryPolicy = .default,
+        authenticator: (any Authenticator)? = nil
     ) {
         self.baseURL = baseURL
         self.session = session
         self.decoder = decoder
         self.retryPolicy = retryPolicy
+        self.authenticator = authenticator
         self.logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "APIClient", category: "Network")
     }
 
     public func send<T: Decodable & Sendable>(_ endpoint: Endpoint) async throws(APIError) -> T {
-        let request: URLRequest
+        var request: URLRequest
         do {
             request = try endpoint.urlRequest(baseURL: baseURL)
         } catch {
             throw .invalidURL
         }
+
+        let accessToken = try await accessToken()
+        if let accessToken {
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        }
+
+        do {
+            return try await send(request, endpoint: endpoint)
+        } catch let .httpError(statusCode, data) where statusCode == 401 || statusCode == 403 {
+            if let authenticator, let accessToken {
+                await authenticator.refused(statusCode: statusCode, data: data, accessToken: accessToken)
+            }
+            throw .httpError(statusCode: statusCode, data: data)
+        }
+    }
+
+    private func accessToken() async throws(APIError) -> String? {
+        guard let authenticator else { return nil }
+        do {
+            return try await authenticator.accessToken()
+        } catch is CancellationError {
+            throw .networkError(URLError(.cancelled))
+        } catch {
+            throw .authenticationFailed(error)
+        }
+    }
+
+    private func send<T: Decodable & Sendable>(_ request: URLRequest, endpoint: Endpoint) async throws(APIError) -> T {
 
         var lastError: APIError = .invalidResponse
 
