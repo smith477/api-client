@@ -173,6 +173,92 @@ struct APIClientTests {
     }
 }
 
+// MARK: - Authentication Tests
+
+@Suite(.serialized)
+struct AuthenticationTests {
+    let baseURL = URL(string: "https://api.example.com")!
+
+    @Test
+    func everyRequestCarriesTheAuthenticatorsToken() async throws {
+        let client = client(with: StubAuthenticator(token: .success("token")))
+        var authorization: String?
+        URLProtocolStub.requestHandler = { request in
+            authorization = request.value(forHTTPHeaderField: "Authorization")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, try JSONEncoder().encode(TestResponse(id: 1, name: "Test")))
+        }
+
+        _ = try await client.send(TestEndpoint(path: "/users/1")) as TestResponse
+
+        #expect(authorization == "Bearer token")
+    }
+
+    @Test(arguments: [(401, true), (403, true), (404, false), (500, false)])
+    func onlyARefusalIsReportedWithTheTokenItRefused(statusCode: Int, reported: Bool) async {
+        let authenticator = StubAuthenticator(token: .success("token"))
+        let client = client(with: authenticator)
+        let body = Data(#"{"error":{"code":"reason"}}"#.utf8)
+        URLProtocolStub.stubError(statusCode: statusCode, data: body)
+
+        await #expect(throws: APIError.httpError(statusCode: statusCode, data: body)) {
+            _ = try await client.send(TestEndpoint(path: "/users/1")) as TestResponse
+        }
+
+        let expected = reported ? [Refusal(statusCode: statusCode, data: body, accessToken: "token")] : []
+        #expect(await authenticator.refusals == expected)
+    }
+
+    @Test
+    func aTokenTheAuthenticatorCannotGiveSendsNothing() async {
+        let client = client(with: StubAuthenticator(token: .failure(TokenUnavailable())))
+        var requestCount = 0
+        URLProtocolStub.requestHandler = { request in
+            requestCount += 1
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        await #expect(throws: APIError.authenticationFailed(TokenUnavailable())) {
+            _ = try await client.send(TestEndpoint(path: "/users/1")) as TestResponse
+        }
+        #expect(requestCount == 0)
+    }
+
+    private func client(with authenticator: StubAuthenticator) -> APIClient {
+        APIClient(
+            baseURL: baseURL,
+            session: URLSession(configuration: .stubbed),
+            retryPolicy: .none,
+            authenticator: authenticator
+        )
+    }
+}
+
+struct Refusal: Equatable {
+    let statusCode: Int
+    let data: Data
+    let accessToken: String
+}
+
+struct TokenUnavailable: Error {}
+
+actor StubAuthenticator: Authenticator {
+    private let token: Result<String, any Error>
+    private(set) var refusals: [Refusal] = []
+
+    init(token: Result<String, any Error>) {
+        self.token = token
+    }
+
+    func accessToken() async throws -> String {
+        try token.get()
+    }
+
+    func refused(statusCode: Int, data: Data, accessToken: String) async {
+        refusals.append(Refusal(statusCode: statusCode, data: data, accessToken: accessToken))
+    }
+}
+
 // MARK: - MockAPIClient Tests
 
 @Suite

@@ -8,12 +8,13 @@ Lightweight, type-safe HTTP networking for Swift using async/await.
 - Typed throws (Swift 6)
 - Failed reads are repeated, writes never are
 - Errors keep the status, the body and the `URLError`
+- Sends an access token with every request, and reports the ones the server refuses
 - Mock client for testing
 
 ## Installation
 
 ```swift
-.package(url: "https://github.com/smith477/api-client.git", from: "2.0.0")
+.package(url: "https://github.com/smith477/api-client.git", from: "3.0.0")
 ```
 
 ## Usage
@@ -55,6 +56,35 @@ do {
 Every reply outside 2xx is an `httpError` with its status and body. A request that gets no reply is a
 `networkError` with its `URLError`.
 
+## Authentication
+
+Give the client an `Authenticator` and every request asks it for a token first and sends it as
+`Authorization: Bearer <token>`:
+
+```swift
+struct SessionAuthenticator: Authenticator {
+    let session: Session
+
+    func accessToken() async throws -> String {
+        try await session.accessToken()
+    }
+
+    func refused(statusCode: Int, data: Data, accessToken: String) async {
+        // Decide what a refusal means, such as signing out.
+    }
+}
+
+let client = APIClient(baseURL: url, authenticator: SessionAuthenticator(session: session))
+```
+
+- When the server answers 401 or 403, the client calls `refused` with the reply and the token it sent, and
+  waits for it before it throws the `httpError`. The token tells a late reply for one person from the next.
+- When `accessToken()` throws, nothing is sent and the client throws `authenticationFailed` with that error.
+  A `CancellationError` is a cancelled request, `networkError` with `.cancelled`.
+- A repeated `GET` reuses the token it was first sent with.
+
+Without an authenticator the client sends no `Authorization` header of its own.
+
 ## Retry
 
 By default a failed `GET` is repeated once, after 1 second, when the server answers 5xx or the connection
@@ -68,6 +98,11 @@ Never repeated, whatever the policy:
 - a cancelled request
 
 A timeout is repeated only when the policy's `retryableErrors` contains `.timeout`.
+
+## From 2 to 3
+
+- `APIError` has a new case, `authenticationFailed`, so a `switch` over it needs one more branch.
+- `==` on two `authenticationFailed` compares the errors' domain and code.
 
 ## From 1 to 2
 
