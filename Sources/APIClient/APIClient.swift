@@ -5,6 +5,7 @@ import OSLog
 
 public protocol APIClientProtocol: Sendable {
     func send<T: Decodable & Sendable>(_ endpoint: Endpoint) async throws(APIError) -> T
+    func data(_ endpoint: Endpoint) async throws(APIError) -> Data
 }
 
 public actor APIClient: APIClientProtocol {
@@ -31,6 +32,10 @@ public actor APIClient: APIClientProtocol {
     }
 
     public func send<T: Decodable & Sendable>(_ endpoint: Endpoint) async throws(APIError) -> T {
+        try decodeResponse(await data(endpoint))
+    }
+
+    public func data(_ endpoint: Endpoint) async throws(APIError) -> Data {
         var request: URLRequest
         do {
             request = try endpoint.urlRequest(baseURL: baseURL)
@@ -64,7 +69,7 @@ public actor APIClient: APIClientProtocol {
         }
     }
 
-    private func send<T: Decodable & Sendable>(_ request: URLRequest, endpoint: Endpoint) async throws(APIError) -> T {
+    private func send(_ request: URLRequest, endpoint: Endpoint) async throws(APIError) -> Data {
 
         var lastError: APIError = .invalidResponse
 
@@ -80,8 +85,7 @@ public actor APIClient: APIClientProtocol {
             }
 
             do {
-                let data = try await performRequest(request, endpoint: endpoint)
-                return try decodeResponse(data)
+                return try await performRequest(request, endpoint: endpoint)
             } catch {
                 lastError = error
 

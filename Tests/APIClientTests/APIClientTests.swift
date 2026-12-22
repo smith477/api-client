@@ -194,6 +194,23 @@ struct AuthenticationTests {
         #expect(authorization == "Bearer token")
     }
 
+    @Test
+    func rawBytesComeBackAsTheServerSentThemWithTheToken() async throws {
+        let client = client(with: StubAuthenticator(token: .success("token")))
+        let picture = Data([0x89, 0x50, 0x4E, 0x47])
+        var authorization: String?
+        URLProtocolStub.requestHandler = { request in
+            authorization = request.value(forHTTPHeaderField: "Authorization")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, picture)
+        }
+
+        let data = try await client.data(TestEndpoint(path: "/staff/1/avatar"))
+
+        #expect(data == picture)
+        #expect(authorization == "Bearer token")
+    }
+
     @Test(arguments: [(401, true), (403, true), (404, false), (500, false)])
     func onlyARefusalIsReportedWithTheTokenItRefused(statusCode: Int, reported: Bool) async {
         let authenticator = StubAuthenticator(token: .success("token"))

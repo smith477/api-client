@@ -9,12 +9,13 @@ Lightweight, type-safe HTTP networking for Swift using async/await.
 - Failed reads are repeated, writes never are
 - Errors keep the status, the body and the `URLError`
 - Sends an access token with every request, and reports the ones the server refuses
+- Raw bytes for replies that are not JSON, such as pictures
 - Mock client for testing
 
 ## Installation
 
 ```swift
-.package(url: "https://github.com/smith477/api-client.git", from: "3.0.0")
+.package(url: "https://github.com/smith477/api-client.git", from: "4.0.0")
 ```
 
 ## Usage
@@ -24,11 +25,13 @@ Lightweight, type-safe HTTP networking for Swift using async/await.
 enum UserEndpoint: Endpoint {
     case list
     case detail(id: Int)
+    case avatar(id: Int)
     
     var path: String {
         switch self {
         case .list: return "/users"
         case .detail(let id): return "/users/\(id)"
+        case .avatar(let id): return "/users/\(id)/avatar"
         }
     }
 }
@@ -36,6 +39,9 @@ enum UserEndpoint: Endpoint {
 // Make request
 let client = APIClient(baseURL: URL(string: "https://api.example.com")!)
 let users: [User] = try await client.send(UserEndpoint.list)
+
+// A reply that is not JSON, such as a picture, comes back as its bytes
+let picture: Data = try await client.data(UserEndpoint.avatar(id: 123))
 ```
 
 ## Error Handling

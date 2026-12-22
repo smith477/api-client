@@ -26,6 +26,10 @@ public actor MockAPIClient: APIClientProtocol {
         return response
     }
 
+    public func data(_ endpoint: Endpoint) async throws(APIError) -> Data {
+        try await send(endpoint)
+    }
+
     // MARK: - Test Helpers
 
     public func stub<T>(_ endpoint: String, with response: T) {
